@@ -1,0 +1,23 @@
+services:
+  contextd-pgvector:
+    build:
+      context: .
+      dockerfile: Dockerfile.pgvector
+    image: contextd-pgvector:pg16
+    container_name: contextd-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-contextd}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-contextd}
+      POSTGRES_DB: ${POSTGRES_DB:-contextd}
+    ports:
+      - "5433:5432"
+    volumes:
+      - contextd_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-contextd} -d ${POSTGRES_DB:-contextd}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  contextd_pgdata:

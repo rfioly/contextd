@@ -1,0 +1,12 @@
+FROM postgres:16-alpine AS builder
+RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apk/repositories \
+    && apk add --no-cache build-base curl tar \
+    && curl -fsSL https://github.com/pgvector/pgvector/archive/refs/tags/v0.8.0.tar.gz -o /tmp/pgvector.tar.gz \
+    && mkdir -p /tmp/pgvector \
+    && tar -xzf /tmp/pgvector.tar.gz -C /tmp/pgvector --strip-components=1 \
+    && make -C /tmp/pgvector OPTFLAGS="" with_llvm=no \
+    && make -C /tmp/pgvector OPTFLAGS="" with_llvm=no install
+
+FROM postgres:16-alpine
+COPY --from=builder /usr/local/lib/postgresql/vector.so /usr/local/lib/postgresql/vector.so
+COPY --from=builder /usr/local/share/postgresql/extension/vector* /usr/local/share/postgresql/extension/
