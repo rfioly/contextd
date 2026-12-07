@@ -76,6 +76,9 @@ async def test_bailian_reranker_retries_and_empty_boundary() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal attempts
         attempts += 1
+        body = json.loads(request.content.decode("utf-8"))
+        assert body["model"] == "qwen3-rerank"
+        assert "input" in body and "parameters" in body
         if attempts == 1:
             return httpx.Response(503, text="unavailable")
         return httpx.Response(
@@ -122,3 +125,40 @@ def test_optional_onnx_and_factory() -> None:
     emb, rr = build_providers(Settings(provider="fake"))
     assert emb.name == "fake"
     assert rr.name == "fake"
+
+
+async def test_bailian_reranker_compatible_api_format() -> None:
+    seen_payload: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal seen_payload
+        seen_payload = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"index": 1, "relevance_score": 0.91},
+                    {"index": 0, "relevance_score": 0.25},
+                ],
+                "usage": {"total_tokens": 15},
+            },
+        )
+
+    rr = BailianReranker(
+        api_key="test-key",
+        rerank_url="https://dashscope.aliyuncs.com/compatible-api/v1/reranks",
+        transport=httpx.MockTransport(handler),
+    )
+    res = await rr.rerank("q", ["doc0", "doc1"], top_n=2)
+    assert res == [(1, 0.91), (0, 0.25)]
+    assert seen_payload["model"] == "qwen3-rerank"
+    assert seen_payload["query"] == "q"
+    assert seen_payload["documents"] == ["doc0", "doc1"]
+    assert "input" not in seen_payload
+    assert rr.total_usage_tokens == 15
+
+
+def test_settings_bailian_free_tier_defaults() -> None:
+    s = Settings()
+    assert s.bailian_embed_model == "text-embedding-v4"
+    assert s.bailian_rerank_model == "qwen3-rerank"

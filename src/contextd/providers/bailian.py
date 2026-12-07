@@ -17,7 +17,7 @@ class BailianAPIError(RuntimeError):
 
 
 class BailianEmbedder:
-    """OpenAI-compatible Bailian text-embedding-v3 client with chunked batching and retries."""
+    """OpenAI-compatible Bailian text-embedding-v4 client with chunked batching and retries."""
 
     name: ClassVar[str] = "bailian"
     dimension: ClassVar[int] = 1024
@@ -27,7 +27,7 @@ class BailianEmbedder:
         api_key: str,
         *,
         base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        model: str = "text-embedding-v3",
+        model: str = "text-embedding-v4",
         dim: int = 1024,
         budget: float = 30.0,
         max_retries: int = 2,
@@ -105,7 +105,7 @@ class BailianEmbedder:
 
 
 class BailianReranker:
-    """DashScope text-rerank client with retry/backoff."""
+    """DashScope text-rerank client supporting native and OpenAI-compatible endpoints."""
 
     name: ClassVar[str] = "bailian"
 
@@ -116,7 +116,7 @@ class BailianReranker:
         rerank_url: str = (
             "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
         ),
-        model: str = "gte-rerank-v2",
+        model: str = "qwen3-rerank",
         budget: float = 30.0,
         max_retries: int = 2,
         backoff_base: float = 0.5,
@@ -143,11 +143,21 @@ class BailianReranker:
         if not docs or top_n <= 0:
             return []
         capped_n = min(top_n, len(docs))
-        payload = {
-            "model": self._model,
-            "input": {"query": query, "documents": list(docs)},
-            "parameters": {"return_documents": False, "top_n": capped_n},
-        }
+        is_compat = "/compatible-api/" in self._rerank_url
+        if is_compat:
+            payload: dict[str, Any] = {
+                "model": self._model,
+                "query": query,
+                "documents": list(docs),
+                "top_n": capped_n,
+                "return_documents": False,
+            }
+        else:
+            payload = {
+                "model": self._model,
+                "input": {"query": query, "documents": list(docs)},
+                "parameters": {"return_documents": False, "top_n": capped_n},
+            }
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
@@ -169,7 +179,9 @@ class BailianReranker:
                         )
                     body: dict[str, Any] = resp.json()
                     output = body.get("output")
-                    results = output.get("results") if isinstance(output, dict) else None
+                    results = (
+                        output.get("results") if isinstance(output, dict) else body.get("results")
+                    )
                     if not isinstance(results, list):
                         raise BailianAPIError("Unexpected Bailian rerank response shape")
                     usage = body.get("usage")

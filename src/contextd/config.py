@@ -37,13 +37,13 @@ class Settings(BaseSettings):
         default="https://dashscope.aliyuncs.com/compatible-mode/v1",
         min_length=1,
     )
-    bailian_embed_model: str = Field(default="text-embedding-v3", min_length=1)
+    bailian_embed_model: str = Field(default="text-embedding-v4", min_length=1)
     bailian_embed_dim: int = Field(default=1024, ge=64, le=4096)
     bailian_rerank_url: str = Field(
         default="https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
         min_length=1,
     )
-    bailian_rerank_model: str = Field(default="gte-rerank-v2", min_length=1)
+    bailian_rerank_model: str = Field(default="qwen3-rerank", min_length=1)
     provider_request_budget: float = Field(default=30.0, gt=0)
     provider_max_retries: int = Field(default=2, ge=0, le=5)
     onnx_embed_model_dir: str = Field(default="")

@@ -5,18 +5,48 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal, cast
+from time import perf_counter
+from typing import ClassVar, Literal, cast
 
 from contextd.chunkers.markdown import MarkdownChunker
 from contextd.config import Settings
-from contextd.core.types import DocumentInput, RetrievalMode, RetrievalTrace
-from contextd.diagnostics.analyzer import DiagnosticAnalyzer
+from contextd.core.types import (
+    Chunk,
+    DocumentInput,
+    RetrievalMode,
+    RetrievalTrace,
+    ScoredChunk,
+    TokenStats,
+)
+from contextd.diagnostics.analyzer import DiagnosticAnalyzer, build_report
 from contextd.diagnostics.models import DiagnosticReport, EvalSample
+from contextd.packing.packer import ContextPacker
+from contextd.protocols.provider import Embedder
 from contextd.providers.factory import build_providers
 from contextd.retrieval.pipeline import RetrievalPipeline
 from contextd.stores.sqlite_store import SQLiteStore
 from contextd.tracing.writer import TraceWriter
+
+
+class _CachedEmbedder:
+    """In-memory text-keyed embedding cache to avoid redundant API calls across ablation modes."""
+
+    name: ClassVar[str] = "cached"
+    dimension: ClassVar[int] = 1024
+
+    def __init__(self, inner: Embedder) -> None:
+        self._inner = inner
+        self._cache: dict[str, list[float]] = {}
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        missing = [t for t in dict.fromkeys(texts) if t not in self._cache]
+        if missing:
+            vecs = await self._inner.embed(missing)
+            for t, v in zip(missing, vecs, strict=True):
+                self._cache[t] = v
+        return [self._cache[t] for t in texts]
 
 
 def _load_manifest_and_samples(
@@ -43,44 +73,119 @@ def _load_manifest_and_samples(
     return cache_dir, docs, samples
 
 
+def _repack_traces(
+    traces: Sequence[RetrievalTrace],
+    all_chunks: Sequence[Chunk],
+    samples: Sequence[EvalSample],
+    *,
+    dataset_name: str,
+    split: Literal["dev", "test", "all"],
+    top_k: int,
+    max_tokens: int,
+) -> DiagnosticReport:
+    """Re-run ContextPacker locally on cached reranked/fused candidates without extra API calls."""
+    chunk_map: dict[str, Chunk] = {c.chunk_id: c for c in all_chunks}
+    packer = ContextPacker()
+    repacked_traces: list[RetrievalTrace] = []
+
+    for tr in traces:
+        snaps = tr.reranked_candidates if tr.reranked_candidates else tr.fused_candidates
+        source_kind: Literal["rerank", "rrf"] = "rerank" if tr.reranked_candidates else "rrf"
+        stage_candidates = [
+            ScoredChunk(
+                chunk=chunk_map[s.chunk_id],
+                score=s.score,
+                source=source_kind,
+                rank=s.rank,
+                stage_scores={source_kind: s.score},
+            )
+            for s in snaps
+            if s.chunk_id in chunk_map
+        ]
+
+        t0 = perf_counter()
+        pack_res = packer.pack(stage_candidates, max_tokens=max_tokens)
+        pack_ms = round((perf_counter() - t0) * 1000, 3)
+
+        timings = dict(tr.stage_timings_ms)
+        prev_pack = float(timings.get("pack_ms", 0.0))
+        prev_total = float(timings.get("total_ms", 0.0))
+        base_non_pack = max(0.0, prev_total - prev_pack)
+        timings["pack_ms"] = pack_ms
+        timings["total_ms"] = round(base_non_pack + pack_ms, 3)
+
+        repacked_traces.append(
+            RetrievalTrace(
+                trace_id=tr.trace_id,
+                tenant_id=tr.tenant_id,
+                ts_utc=tr.ts_utc,
+                query=tr.query,
+                mode=tr.mode,
+                top_k=tr.top_k,
+                max_tokens=max_tokens,
+                sparse_candidates=tr.sparse_candidates,
+                dense_candidates=tr.dense_candidates,
+                fused_candidates=tr.fused_candidates,
+                reranked_candidates=tr.reranked_candidates,
+                packed_chunks=pack_res.packed_chunks,
+                dropped_chunks=pack_res.dropped_chunks,
+                stage_timings_ms=timings,
+                token_stats=TokenStats(
+                    candidate_tokens_total=pack_res.candidate_tokens_total,
+                    packed_tokens_total=pack_res.packed_tokens_total,
+                    saved_tokens=pack_res.saved_tokens,
+                    compression_ratio=pack_res.compression_ratio,
+                ),
+            )
+        )
+
+    return build_report(
+        dataset_name=dataset_name,
+        split=split,
+        mode="hybrid_rerank",
+        top_k=top_k,
+        max_tokens=max_tokens,
+        samples=samples,
+        all_chunks=all_chunks,
+        traces=repacked_traces,
+    )
+
+
 async def _run(args: argparse.Namespace) -> dict[str, object]:
     split = cast(Literal["dev", "test", "all"], args.split)
     _, docs, samples = _load_manifest_and_samples(split)
 
     provider_name = cast(Literal["fake", "bailian", "onnx_local"], args.provider)
     settings = Settings(provider=provider_name)
-    embedder, reranker = build_providers(settings)
+    raw_embedder, reranker = build_providers(settings)
+    embedder = _CachedEmbedder(raw_embedder)
 
     db_path = Path(args.db or f"/tmp/contextd_ablation_{provider_name}.db")
     store = SQLiteStore(db_path)
     chunker = MarkdownChunker()
     try:
+        already = {c.source_path for c in await store.list_chunks("bench")}
         for rel, content in docs:
-            doc = DocumentInput(tenant_id="bench", source_path=rel, content=content)
-            chunks = chunker.chunk(doc, max_tokens=400, overlap_tokens=40)
-            existing = await store.list_chunks("bench")
-            already = {c.source_path for c in existing}
             if rel in already:
                 continue
+            doc = DocumentInput(tenant_id="bench", source_path=rel, content=content)
+            chunks = chunker.chunk(doc, max_tokens=400, overlap_tokens=40)
             embeddings = await embedder.embed([c.content for c in chunks])
             await store.upsert_document(doc, chunks, embeddings)
 
         pipeline = RetrievalPipeline(store, embedder, reranker, rrf_k=settings.rrf_k)
         analyzer = DiagnosticAnalyzer()
 
-        configs: list[tuple[str, RetrievalMode, int]] = [
+        base_configs: list[tuple[str, RetrievalMode, int]] = [
             ("bm25_only@1500", "bm25_only", 1500),
             ("dense_only@1500", "dense_only", 1500),
             ("hybrid@1500", "hybrid", 1500),
             ("hybrid_rerank@1500", "hybrid_rerank", 1500),
-            ("hybrid_rerank@500", "hybrid_rerank", 500),
-            ("hybrid_rerank@1000", "hybrid_rerank", 1000),
-            ("hybrid_rerank@2000", "hybrid_rerank", 2000),
         ]
 
         reports: dict[str, DiagnosticReport] = {}
-        all_traces: list[RetrievalTrace] = []
-        for label, mode, max_tok in configs:
+        rerank_base_traces: list[RetrievalTrace] = []
+        for label, mode, max_tok in base_configs:
             rep, traces = await analyzer.evaluate(
                 pipeline,
                 store,
@@ -95,13 +200,25 @@ async def _run(args: argparse.Namespace) -> dict[str, object]:
             )
             reports[label] = rep
             if label == "hybrid_rerank@1500":
-                all_traces.extend(traces)
+                rerank_base_traces.extend(traces)
+
+        all_chunks = await store.list_chunks("bench")
+        for max_tok in (500, 1000, 2000):
+            reports[f"hybrid_rerank@{max_tok}"] = _repack_traces(
+                rerank_base_traces,
+                all_chunks,
+                samples,
+                dataset_name="fastapi_docs_0124309e",
+                split=split,
+                top_k=5,
+                max_tokens=max_tok,
+            )
     finally:
         await store.close()
 
     if args.trace_out:
         writer = TraceWriter(args.trace_out)
-        for tr in all_traces:
+        for tr in rerank_base_traces:
             writer.append(tr)
 
     summary = {

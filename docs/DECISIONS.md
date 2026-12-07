@@ -42,3 +42,11 @@
 | `hybrid_rerank@2000` | `hybrid_rerank` | 2000 | 0.6286 | 0.6286 | 0.3338 | 0.4068 | 0.6286 | 565.65 | 938.2 | 22/0/4/9/0 |
 
 - **诊断价值**：4 层漏斗能够把“没命中”精准拆解为 `chunk_miss` / `recall_miss` / `rerank_drop` / `budget_drop`（而非笼统归因“RAG 效果差”），可直接指导下一轮是改切分、调召回还是放宽 `max_tokens` 预算。
+
+## ADR-009: 百炼免费额度核查与模型默认值切换（2026-12-07）
+- **根因**：核查百炼控制台免费额度（`cn-beijing` 共 128 个免费模型，全部开启「用完即停」）后确认，Stage 2/4 使用的 `text-embedding-v3` 与 `gte-rerank-v2` 均**不在**免费额度名单内，因此未触发「用完即停」而直接走现金计费，叠加原 `scripts/run_ablation.py` 对 `500/1000/1500/2000` 四个预算点重复调用了 4 次重排，导致账户欠费告警。
+- **决策**：
+  1. 将默认模型切换为已验证免费额度模型：`bailian_embed_model = "text-embedding-v4"`（1M/1M 免费，1024 维，batch ≤ 10）与 `bailian_rerank_model = "qwen3-rerank"`（1M/1M 免费，备选 `qwen3.7-text-rerank`）；
+  2. `BailianReranker` 同时兼容 DashScope 原生 `text-rerank` 端点与 `/compatible-api/v1/reranks` 扁平请求/响应格式；
+  3. 重构 `scripts/run_ablation.py`：新增查询向量内存缓存 `_CachedEmbedder`（消除跨模式重复 embed，查询 embed 减少约 83%）并在 `hybrid_rerank@1500` 后通过本地 `_repack_traces` 复用已重排候选执行 `500/1000/2000` 预算扫描（重排 API 调用减少 75%）。
+- **历史保留**：ADR-006 与 ADR-008 中的 Stage 2/4 历史实测数据作为既成事实记录予以保留，不篡改历史结果。
