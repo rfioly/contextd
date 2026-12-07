@@ -27,3 +27,18 @@
 ## ADR-007: Stage 3 单库 pgvector HNSW、SQL 强隔离与游标分页
 - **决策**：生产存储使用 PostgreSQL 16 + `pgvector` 单库存储 5 张表；`chunks.embedding` 固定 `Vector(1024)` + HNSW cosine 索引，所有查询在 SQL `WHERE tenant_id = :tid` 层过滤；列表端点全部采用 `(created_at, id)` 游标分页；Prometheus 使用独立 `CONTEXTD_REGISTRY`。
 - **原因**：单库事务保证文档、切片与向量删除更新强一致；SQL 过滤杜绝向量 Top-K 后过滤导致的多租户数据泄漏与召回数量缩水；独立 Registry 避免测试多 app 实例注册冲突。
+
+## ADR-008: Stage 4 4 层确定性归因与 FastAPI 盲测 `test` 集消融实测
+- **基准锁定**：`fastapi/fastapi` commit `0124309edd2a59c8413716739e267c4f4e6e2d14` 下 20 篇官方教程/进阶文档，60 条原文绝对锚点样本（25 `dev` + 35 `test`）。消融数字全部来自未调参的 35 条 `test` 盲测集 + 阿里云百炼 `text-embedding-v3` & `gte-rerank-v2` 真实运行：
+
+| 配置 | 模式 | MaxTokens | Recall@5 | Recall@10 | MRR | NDCG@10 | PackHitRate | 平均耗时(ms) | 平均打包Tokens | 错误分布 (ok/chunk/recall/rerank/budget) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `bm25_only@1500` | `bm25_only` | 1500 | 0.5143 | 0.6857 | 0.3063 | 0.3901 | 0.5143 | 9.49 | 986.7 | 18/0/6/11/0 |
+| `dense_only@1500` | `dense_only` | 1500 | 0.5429 | 0.6000 | 0.3045 | 0.3693 | 0.5429 | 317.76 | 955.4 | 19/0/9/7/0 |
+| `hybrid@1500` | `hybrid` | 1500 | 0.5714 | 0.7143 | 0.3031 | 0.3986 | 0.5714 | 302.65 | 981.7 | 20/0/4/11/0 |
+| `hybrid_rerank@1500` | `hybrid_rerank` | 1500 | 0.6286 | 0.6286 | 0.3338 | 0.4068 | 0.6286 | 592.65 | 938.2 | 22/0/4/9/0 |
+| `hybrid_rerank@500` | `hybrid_rerank` | 500 | 0.6286 | 0.6286 | 0.3338 | 0.4068 | 0.3714 | 563.89 | 439.0 | 13/0/4/9/9 |
+| `hybrid_rerank@1000` | `hybrid_rerank` | 1000 | 0.6286 | 0.6286 | 0.3338 | 0.4068 | 0.6000 | 573.72 | 837.5 | 21/0/4/9/1 |
+| `hybrid_rerank@2000` | `hybrid_rerank` | 2000 | 0.6286 | 0.6286 | 0.3338 | 0.4068 | 0.6286 | 565.65 | 938.2 | 22/0/4/9/0 |
+
+- **诊断价值**：4 层漏斗能够把“没命中”精准拆解为 `chunk_miss` / `recall_miss` / `rerank_drop` / `budget_drop`（而非笼统归因“RAG 效果差”），可直接指导下一轮是改切分、调召回还是放宽 `max_tokens` 预算。

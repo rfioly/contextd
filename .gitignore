@@ -8,5 +8,6 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 artifacts/
+benchmarks/.cache/
 dist/
 *.egg-info/

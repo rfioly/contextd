@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import RequestResponseEndpoint
 
 from . import __version__
-from .api import documents, metrics_route, ops, retrieve, traces
+from .api import diagnostics, documents, metrics_route, ops, retrieve, traces
 from .config import Settings, get_settings
 from .core.logging import configure_logging, get_logger
 from .core.trace import clear_trace_id, ensure_trace_id, set_trace_id
@@ -87,6 +87,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(documents.router)
     app.include_router(retrieve.router)
     app.include_router(traces.router)
+    app.include_router(diagnostics.router)
     return app
 
 

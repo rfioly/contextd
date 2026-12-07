@@ -129,3 +129,24 @@ class RetrievalTraceRow(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utc_now
     )
+
+
+class DiagnosticReportRow(Base):
+    """Persisted diagnostic evaluation report scoped to a tenant."""
+
+    __tablename__ = "diagnostic_reports"
+    __table_args__ = (Index("ix_diag_reports_tenant_created", "tenant_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    dataset_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    split: Mapped[str] = mapped_column(String(32), nullable=False)
+    mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    total_samples: Mapped[int] = mapped_column(Integer, nullable=False)
+    pack_hit_rate: Mapped[float] = mapped_column(Float, nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utc_now
+    )

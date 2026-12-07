@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
@@ -17,6 +17,7 @@ from .core.types import (
     RetrievalTrace,
     TokenStats,
 )
+from .diagnostics.models import DiagnosticReport, EvalSample
 
 
 def encode_cursor(created_at: datetime, row_id: uuid.UUID) -> str:
@@ -135,3 +136,42 @@ class TracePage(BaseModel):
 
 
 TraceDetailOut = RetrievalTrace
+
+
+class DiagnosticRunRequest(BaseModel):
+    """Payload for POST /v1/diagnostics/run."""
+
+    dataset_name: str = Field(default="custom", min_length=1, max_length=128)
+    split: Literal["dev", "test", "all"] = "test"
+    mode: RetrievalMode = "hybrid_rerank"
+    top_k: int = Field(default=5, ge=1, le=50)
+    candidate_k: int = Field(default=20, ge=1, le=100)
+    max_tokens: int = Field(default=1500, ge=1, le=32000)
+    dedup_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
+    samples: list[EvalSample] = Field(min_length=1, max_length=200)
+
+
+class DiagnosticRunResponse(BaseModel):
+    """Persisted diagnostic run result."""
+
+    report_id: uuid.UUID
+    report: DiagnosticReport
+
+
+class DiagnosticReportSummary(BaseModel):
+    """Summary row for GET /v1/diagnostics/reports."""
+
+    report_id: uuid.UUID
+    dataset_name: str
+    split: str
+    mode: str
+    total_samples: int
+    pack_hit_rate: float
+    created_at: datetime
+
+
+class DiagnosticReportPage(BaseModel):
+    """Cursor-paginated diagnostic reports."""
+
+    items: list[DiagnosticReportSummary]
+    next_cursor: str | None
