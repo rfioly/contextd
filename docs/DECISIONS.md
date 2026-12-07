@@ -15,3 +15,7 @@
 ## ADR-004: 本地开发采用多阶段 `Dockerfile.pgvector` 编译 `pgvector v0.8.0`
 - **决策**：基于本机已缓存的 `postgres:16-alpine` + 清华 Alpine 源多阶段编译 `pgvector v0.8.0`，仅拷贝 `vector.so` 与 `extension/vector*` 至最终镜像；GitHub Actions CI 在海外 runner 仍直接使用官方 `pgvector/pgvector:pg16`。
 - **原因**：实测国内三个 Docker 镜像源拉取 `pgvector/pgvector:pg16` 均挂起或限流，且 Alpine 3.24 apk 的 `postgresql-pgvector` 编译依赖 PG 18（ABI 不兼容）。多阶段编译镜像体积与官方一致且不依赖第三方镜像站。
+
+## ADR-005: Stage 1 核心类型、切分偏移不变量与 SQLite BM25 基线
+- **决策**：`Chunk` 冗余携带 `source_path`；`MarkdownChunker` 产出的所有片段均保证 `doc.content[start_char:end_char] == content`；`SQLiteStore` 使用确定性 BM25（`k1=1.5, b=0.75`）并以 `(-score, chunk_id)` 解决平局。
+- **原因**：`source_path` 让后续 `ContextPacker` 与 4 层错误归因无需二次回表即可直接生成引用与锚点比对；精确切片不变量为 Stage 4 的 `chunk_miss` 诊断提供零误差基线。
