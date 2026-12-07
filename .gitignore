@@ -11,3 +11,5 @@ artifacts/
 benchmarks/.cache/
 dist/
 *.egg-info/
+web/node_modules/
+web/dist/

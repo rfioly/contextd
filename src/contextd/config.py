@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     api_host: str = Field(default="127.0.0.1")
     api_port: int = Field(default=8010, ge=1, le=65535)
     readyz_budget: float = Field(default=2.0, gt=0)
+    cors_origins: tuple[str, ...] = Field(
+        default=("http://127.0.0.1:5174", "http://localhost:5174"),
+        description="Allowed CORS origins for the diagnostic web console",
+    )
 
     # --- Providers & Retrieval (Stage 2) ---
     provider: Literal["fake", "bailian", "onnx_local"] = Field(default="fake")

@@ -57,3 +57,9 @@
   2. **`agentd` 零依赖插件化接入（`agentd/src/agentd/tools/knowledge_search.py`）**：不将 `contextd` 设为 `agentd` 的 Python 依赖；`build_default_registry()` 保持 5 个沙箱工具不变，新增 `build_registry(settings)` 仅当 `CONTEXTD_URL` 与 `CONTEXTD_API_KEY` 非空时才挂载 `knowledge_search`。
   3. **多轮调用 Trace ID 隔离**：`KnowledgeSearchTool` 向 `contextd` 发送 `X-Parent-Trace-ID`（`agentd` 任务 `trace_id`），**不复用** `X-Trace-ID`，避免同一任务内多次检索触发 `contextd` `retrieval_traces.trace_id UNIQUE` 主键冲突。
 - **免费模型白名单实测**：全链路严格使用百炼免费额度「用完即停」模型 `text-embedding-v4` + `qwen3-rerank` + `qwen3.7-plus` 实测跑通。
+
+## ADR-011: Stage 6 CORS 顺序与 Vue 3.5 + TS 5.7 strict 诊断控制台（2026-12-08）
+- **决策**：
+  1. **CORS 中间件挂载顺序**：`CORSMiddleware` 必须在 `@app.middleware("http")`（`trace_middleware`）之后注册（Starlette 中间件后进先出，确保 `CORSMiddleware` 位于最外层先处理 `OPTIONS` 预检，不被路由/鉴权拦截为 405），允许来源默认为 `http://127.0.0.1:5174` 与 `http://localhost:5174`。
+  2. **轻量零依赖前端工程**：`web/` 采用 Vue 3.5 + TypeScript 5.7（`strict: true`、`noUncheckedIndexedAccess: true`、`exactOptionalPropertyTypes: true`、零 `as any`）+ Vite 6（端口 `5174`，代理 `/v1` & `/readyz` 到 `8010`）+ Pinia + Vitest；不引入重型 UI/图表库，使用原生 CSS 比例条展示阶段耗时与 4 层归因分布，产物 JS gzip 仅 `48.10 kB`。
+  3. **契约逐字段对齐**：`web/src/api/types.ts` 与 `src/contextd/schemas.py`、`core/types.py`、`diagnostics/models.py` 逐字段对齐，避免字段拼写漂移。
