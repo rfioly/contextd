@@ -15,7 +15,7 @@ from typing import Any, ClassVar
 import aiosqlite
 
 from ..core.tokenizer import tokenize_text
-from ..core.types import Chunk, DocumentInput, ScoredChunk
+from ..core.types import Chunk, DocumentInput, RetrievalTrace, ScoredChunk
 
 
 def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
@@ -80,6 +80,18 @@ class SQLiteStore:
             )
             await self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS ix_chunks_tenant_doc ON chunks (tenant_id, doc_id)"
+            )
+            await self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS retrieval_traces (
+                    trace_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    query TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
             )
             await self._conn.commit()
         return self._conn
@@ -323,3 +335,54 @@ class SQLiteStore:
         if self._conn is not None:
             await self._conn.close()
             self._conn = None
+
+    async def list_documents(self, tenant_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        conn = await self._ensure_conn()
+        cursor = await conn.execute(
+            "SELECT doc_id, source_path, content_hash, metadata_json, created_at "
+            "FROM documents WHERE tenant_id = ? ORDER BY created_at DESC, doc_id DESC LIMIT ?",
+            (tenant_id, max(1, limit)),
+        )
+        rows = await cursor.fetchall()
+        return [
+            {
+                "doc_id": str(r[0]),
+                "source_path": str(r[1]),
+                "content_hash": str(r[2]),
+                "metadata": dict(json.loads(str(r[3]))),
+                "created_at": str(r[4]),
+            }
+            for r in rows
+        ]
+
+    async def save_trace(self, trace: RetrievalTrace) -> None:
+        conn = await self._ensure_conn()
+        await conn.execute(
+            """
+            INSERT INTO retrieval_traces (
+                trace_id, tenant_id, query, mode, payload_json, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(trace_id) DO UPDATE SET payload_json = excluded.payload_json
+            """,
+            (
+                trace.trace_id,
+                trace.tenant_id,
+                trace.query,
+                trace.mode,
+                trace.model_dump_json(),
+                trace.ts_utc,
+            ),
+        )
+        await conn.commit()
+
+    async def get_trace(self, tenant_id: str, trace_id: str) -> RetrievalTrace | None:
+        conn = await self._ensure_conn()
+        cursor = await conn.execute(
+            "SELECT payload_json FROM retrieval_traces WHERE tenant_id = ? AND trace_id = ?",
+            (tenant_id, trace_id),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return None
+        return RetrievalTrace.model_validate_json(str(row[0]))

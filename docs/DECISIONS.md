@@ -50,3 +50,10 @@
   2. `BailianReranker` 同时兼容 DashScope 原生 `text-rerank` 端点与 `/compatible-api/v1/reranks` 扁平请求/响应格式；
   3. 重构 `scripts/run_ablation.py`：新增查询向量内存缓存 `_CachedEmbedder`（消除跨模式重复 embed，查询 embed 减少约 83%）并在 `hybrid_rerank@1500` 后通过本地 `_repack_traces` 复用已重排候选执行 `500/1000/2000` 预算扫描（重排 API 调用减少 75%）。
 - **历史保留**：ADR-006 与 ADR-008 中的 Stage 2/4 历史实测数据作为既成事实记录予以保留，不篡改历史结果。
+
+## ADR-010: Stage 5 薄 MCP Server 与 agentd 低耦合 HTTP 工具接入（2026-12-08）
+- **决策**：
+  1. **纯异步 JSON-RPC 2.0 stdio MCP Server（`src/contextd/mcp/server.py`）**：不引入额外第三方 MCP SDK（规避 `DeprecationWarning` 门禁风险），动态读取 `contextd.__version__` 写入 `serverInfo.version`，提供 `SQLiteMcpBackend` 与 `HttpMcpBackend` 两种后端，暴露 `search_context` / `list_documents` / `inspect_trace` 三个工具。
+  2. **`agentd` 零依赖插件化接入（`agentd/src/agentd/tools/knowledge_search.py`）**：不将 `contextd` 设为 `agentd` 的 Python 依赖；`build_default_registry()` 保持 5 个沙箱工具不变，新增 `build_registry(settings)` 仅当 `CONTEXTD_URL` 与 `CONTEXTD_API_KEY` 非空时才挂载 `knowledge_search`。
+  3. **多轮调用 Trace ID 隔离**：`KnowledgeSearchTool` 向 `contextd` 发送 `X-Parent-Trace-ID`（`agentd` 任务 `trace_id`），**不复用** `X-Trace-ID`，避免同一任务内多次检索触发 `contextd` `retrieval_traces.trace_id UNIQUE` 主键冲突。
+- **免费模型白名单实测**：全链路严格使用百炼免费额度「用完即停」模型 `text-embedding-v4` + `qwen3-rerank` + `qwen3.7-plus` 实测跑通。

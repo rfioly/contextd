@@ -5,12 +5,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Literal, cast
 
 from .chunkers.markdown import MarkdownChunker
 from .config import Settings
 from .core.types import DocumentInput, RetrievalMode
+from .mcp.server import ContextdMcpServer, HttpMcpBackend, McpBackend, SQLiteMcpBackend, serve_stdio
 from .providers.factory import build_providers
 from .retrieval.pipeline import RetrievalPipeline
 from .stores.sqlite_store import SQLiteStore
@@ -94,6 +96,25 @@ async def _cmd_query(args: argparse.Namespace) -> dict[str, object]:
     }
 
 
+async def _cmd_mcp(args: argparse.Namespace) -> None:
+    api_url = str(args.api_url or os.environ.get("CONTEXTD_API_URL", "")).strip()
+    api_key = str(args.api_key or os.environ.get("CONTEXTD_API_KEY", "")).strip()
+    backend: McpBackend
+    if api_url:
+        backend = HttpMcpBackend(api_url, api_key)
+    else:
+        backend = SQLiteMcpBackend(
+            args.db,
+            tenant=args.tenant,
+            provider=cast(ProviderName, args.provider),
+        )
+    server = ContextdMcpServer(backend)
+    try:
+        await serve_stdio(server)
+    finally:
+        await backend.aclose()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="contextd")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -117,12 +138,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_query.add_argument("--top-k", type=int, default=5)
     p_query.add_argument("--max-tokens", type=int, default=1500)
     p_query.add_argument("--trace-out", default="")
+    p_mcp = sub.add_parser("mcp", help="Run thin JSON-RPC 2.0 MCP server over stdio")
+    p_mcp.add_argument("--db", default="contextd.db")
+    p_mcp.add_argument("--api-url", default="")
+    p_mcp.add_argument("--api-key", default="")
+    p_mcp.add_argument("--tenant", default="default")
+    p_mcp.add_argument("--provider", choices=["fake", "bailian", "onnx_local"], default="fake")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "mcp":
+        asyncio.run(_cmd_mcp(args))
+        return 0
     if args.command == "ingest":
         out = asyncio.run(_cmd_ingest(args))
     else:
