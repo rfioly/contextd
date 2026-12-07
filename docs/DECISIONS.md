@@ -23,3 +23,7 @@
 ## ADR-006: Stage 2 融合参数、Packer 预算语义与百炼批量分片
 - **决策**：RRF 默认 `k=60`；`ContextPacker` 不做句中截断，超出 `max_tokens` 时整块记为 `budget_exceeded`，并以 `(source_path, doc_id, chunk_index)` 稳定排序照顾 Prefix Caching；`BailianEmbedder` 按 `10` 条/批分片提交。
 - **原因**：整块裁剪与显式 `dropped_reason` 为 Stage 4 `budget_drop` 诊断提供精确可归因边界；阿里云百炼 `text-embedding-v3` 单次批量上限较小，10 条/批可兼顾吞吐与稳定性。
+
+## ADR-007: Stage 3 单库 pgvector HNSW、SQL 强隔离与游标分页
+- **决策**：生产存储使用 PostgreSQL 16 + `pgvector` 单库存储 5 张表；`chunks.embedding` 固定 `Vector(1024)` + HNSW cosine 索引，所有查询在 SQL `WHERE tenant_id = :tid` 层过滤；列表端点全部采用 `(created_at, id)` 游标分页；Prometheus 使用独立 `CONTEXTD_REGISTRY`。
+- **原因**：单库事务保证文档、切片与向量删除更新强一致；SQL 过滤杜绝向量 Top-K 后过滤导致的多租户数据泄漏与召回数量缩水；独立 Registry 避免测试多 app 实例注册冲突。

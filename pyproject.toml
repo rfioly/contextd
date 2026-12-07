@@ -14,6 +14,9 @@ dependencies = [
     "pydantic-settings>=2.4",
     "sqlalchemy[asyncio]>=2.0",
     "asyncpg>=0.29",
+    "pgvector>=0.3",
+    "alembic>=1.13",
+    "prometheus-client>=0.20",
     "aiosqlite>=0.20",
     "structlog>=24.1",
     "httpx>=0.27",
@@ -64,5 +67,13 @@ files = ["src"]
 warn_unreachable = true
 
 [[tool.mypy.overrides]]
-module = ["aiosqlite.*", "asyncpg.*", "onnxruntime.*", "tokenizers.*"]
+module = [
+    "aiosqlite.*",
+    "asyncpg.*",
+    "pgvector.*",
+    "alembic.*",
+    "prometheus_client.*",
+    "onnxruntime.*",
+    "tokenizers.*",
+]
 ignore_missing_imports = true
