@@ -19,3 +19,7 @@
 ## ADR-005: Stage 1 核心类型、切分偏移不变量与 SQLite BM25 基线
 - **决策**：`Chunk` 冗余携带 `source_path`；`MarkdownChunker` 产出的所有片段均保证 `doc.content[start_char:end_char] == content`；`SQLiteStore` 使用确定性 BM25（`k1=1.5, b=0.75`）并以 `(-score, chunk_id)` 解决平局。
 - **原因**：`source_path` 让后续 `ContextPacker` 与 4 层错误归因无需二次回表即可直接生成引用与锚点比对；精确切片不变量为 Stage 4 的 `chunk_miss` 诊断提供零误差基线。
+
+## ADR-006: Stage 2 融合参数、Packer 预算语义与百炼批量分片
+- **决策**：RRF 默认 `k=60`；`ContextPacker` 不做句中截断，超出 `max_tokens` 时整块记为 `budget_exceeded`，并以 `(source_path, doc_id, chunk_index)` 稳定排序照顾 Prefix Caching；`BailianEmbedder` 按 `10` 条/批分片提交。
+- **原因**：整块裁剪与显式 `dropped_reason` 为 Stage 4 `budget_drop` 诊断提供精确可归因边界；阿里云百炼 `text-embedding-v3` 单次批量上限较小，10 条/批可兼顾吞吐与稳定性。
