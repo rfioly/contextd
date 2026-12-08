@@ -26,8 +26,8 @@ def init_engine(settings: Settings) -> AsyncEngine:
             settings.database_url,
             echo=False,
             pool_pre_ping=True,
-            pool_size=5,
-            max_overflow=10,
+            pool_size=15,
+            max_overflow=30,
         )
         _sessionmaker = async_sessionmaker(_engine, expire_on_commit=False)
     return _engine

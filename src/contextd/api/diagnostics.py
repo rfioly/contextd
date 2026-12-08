@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy import and_, or_, select
 
 from ..config import Settings
+from ..db import get_sessionmaker
 from ..deps import CurrentTenant, Db
 from ..diagnostics.analyzer import DiagnosticAnalyzer
 from ..diagnostics.models import DiagnosticReport
@@ -33,7 +34,6 @@ async def run_diagnostics(
     payload: DiagnosticRunRequest,
     request: Request,
     tenant: CurrentTenant,
-    db: Db,
 ) -> DiagnosticRunResponse:
     """Evaluate samples against tenant index, persist report and return diagnosis."""
     settings: Settings = request.app.state.settings
@@ -57,20 +57,21 @@ async def run_diagnostics(
         dedup_threshold=payload.dedup_threshold,
     )
     row_id = uuid.uuid4()
-    db.add(
-        DiagnosticReportRow(
-            id=row_id,
-            tenant_id=tenant.id,
-            dataset_name=report.dataset_name,
-            split=report.split,
-            mode=report.mode,
-            total_samples=report.total_samples,
-            pack_hit_rate=report.pack_hit_rate,
-            payload=report.model_dump(mode="json"),
-            created_at=datetime.now(UTC),
+    async with get_sessionmaker()() as db:
+        db.add(
+            DiagnosticReportRow(
+                id=row_id,
+                tenant_id=tenant.id,
+                dataset_name=report.dataset_name,
+                split=report.split,
+                mode=report.mode,
+                total_samples=report.total_samples,
+                pack_hit_rate=report.pack_hit_rate,
+                payload=report.model_dump(mode="json"),
+                created_at=datetime.now(UTC),
+            )
         )
-    )
-    await db.commit()
+        await db.commit()
     return DiagnosticRunResponse(report_id=row_id, report=report)
 
 

@@ -34,21 +34,22 @@ Db = Annotated[AsyncSession, Depends(get_db)]
 
 async def get_tenant(
     request: Request,
-    db: Db,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> TenantRow:
-    """Authenticate tenant from Bearer API key; raise 401 if missing or invalid."""
+    """Authenticate tenant from Bearer API key using a short-lived session."""
     if credentials is not None:
         settings: Settings = request.app.state.settings
         digest = hash_api_key(settings.api_key_salt, credentials.credentials)
-        tenant = await db.scalar(
-            select(TenantRow)
-            .join(ApiKeyRow, ApiKeyRow.tenant_id == TenantRow.id)
-            .where(ApiKeyRow.key_hash == digest, ApiKeyRow.revoked_at.is_(None))
-        )
-        if tenant is not None:
-            request.state.tenant_id = str(tenant.id)
-            return tenant
+        async with get_sessionmaker()() as db:
+            tenant = await db.scalar(
+                select(TenantRow)
+                .join(ApiKeyRow, ApiKeyRow.tenant_id == TenantRow.id)
+                .where(ApiKeyRow.key_hash == digest, ApiKeyRow.revoked_at.is_(None))
+            )
+            if tenant is not None:
+                db.expunge(tenant)
+                request.state.tenant_id = str(tenant.id)
+                return tenant
     raise HTTPException(
         status_code=401,
         detail="Invalid or missing API key",

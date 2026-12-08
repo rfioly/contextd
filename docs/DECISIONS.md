@@ -63,3 +63,12 @@
   1. **CORS 中间件挂载顺序**：`CORSMiddleware` 必须在 `@app.middleware("http")`（`trace_middleware`）之后注册（Starlette 中间件后进先出，确保 `CORSMiddleware` 位于最外层先处理 `OPTIONS` 预检，不被路由/鉴权拦截为 405），允许来源默认为 `http://127.0.0.1:5174` 与 `http://localhost:5174`。
   2. **轻量零依赖前端工程**：`web/` 采用 Vue 3.5 + TypeScript 5.7（`strict: true`、`noUncheckedIndexedAccess: true`、`exactOptionalPropertyTypes: true`、零 `as any`）+ Vite 6（端口 `5174`，代理 `/v1` & `/readyz` 到 `8010`）+ Pinia + Vitest；不引入重型 UI/图表库，使用原生 CSS 比例条展示阶段耗时与 4 层归因分布，产物 JS gzip 仅 `48.10 kB`。
   3. **契约逐字段对齐**：`web/src/api/types.ts` 与 `src/contextd/schemas.py`、`core/types.py`、`diagnostics/models.py` 逐字段对齐，避免字段拼写漂移。
+
+## ADR-012: 20/50 并发压测检出数据库连接池自锁与短生命周期会话修复（2026-12-08）
+- **问题发现**：Stage 7 初版并发压测在 `fake` 模式下，`10` 并发 0 失败（`19.63 QPS`，P50 `498.62ms`），但 `20` 与 `50` 并发下分别出现 **61.0%（122/200）** 与 **96.0%（192/200）** 超时失败，P50 飙升至 `~30.6s`。
+- **根因**：`src/contextd/db.py` 默认 `pool_size=5, max_overflow=10`（上限 15 连接，默认等待超时 30s），同时 `get_tenant`、`retrieve_context` 与 `run_diagnostics` 注入了请求级 `db: Db` 并在整个检索期间持续占用 1 条连接，而内部的 `PostgresVectorStore.search_sparse` / `search_dense` 又会向同一连接池申请新连接，形成并发自锁（Pool Starvation / Self-Deadlock）。
+- **决策**：
+  1. 重构 `get_tenant`（`deps.py`）：改用短生命周期 `async with get_sessionmaker()() as db:` 查询并 `db.expunge(tenant)` 后立即归还连接；
+  2. `retrieve_context`（`api/retrieve.py`）与 `run_diagnostics`（`api/diagnostics.py`）移除长生命周期 `db: Db` 注入，仅在流水线结束后开启短会话落库 `RetrievalTraceRow` / `DiagnosticReportRow`；
+  3. `db.py` 连接池调整为 `pool_size=15, max_overflow=30`（上限 45，低于 PostgreSQL 默认 `max_connections=100`）。
+- **验证效果**：修复后复测 `fake` 压测，`10 / 20 / 50` 并发全部 **0.0% 错误率**（`19.17 / 18.58 / 17.45 QPS`），且平均延迟与 Little 定律 `L / QPS` 严格吻合（`516.48 vs 521.74ms`、`1054.83 vs 1076.45ms`、`2778.54 vs 2864.99ms`），证实无连接池锁死，延迟增长仅来自单进程 uvicorn 事件循环排队。

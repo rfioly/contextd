@@ -8,7 +8,8 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Request
 
 from ..config import Settings
-from ..deps import CurrentTenant, Db
+from ..db import get_sessionmaker
+from ..deps import CurrentTenant
 from ..metrics import (
     context_compression_ratio,
     dropped_chunks_total,
@@ -29,7 +30,6 @@ async def retrieve_context(
     payload: RetrieveRequest,
     request: Request,
     tenant: CurrentTenant,
-    db: Db,
 ) -> RetrieveResponse:
     """Execute hybrid retrieval + ContextPacker, persist trace and return packed context."""
     settings: Settings = request.app.state.settings
@@ -56,19 +56,20 @@ async def retrieve_context(
         retrieve_requests_total.labels(mode=payload.mode, status="error").inc()
         raise
 
-    db.add(
-        RetrievalTraceRow(
-            id=uuid.uuid4(),
-            trace_id=trace.trace_id,
-            tenant_id=tenant.id,
-            query=trace.query,
-            mode=trace.mode,
-            payload=trace.model_dump(mode="json"),
-            total_ms=float(trace.stage_timings_ms.get("total_ms", 0.0)),
-            created_at=datetime.now(UTC),
+    async with get_sessionmaker()() as db:
+        db.add(
+            RetrievalTraceRow(
+                id=uuid.uuid4(),
+                trace_id=trace.trace_id,
+                tenant_id=tenant.id,
+                query=trace.query,
+                mode=trace.mode,
+                payload=trace.model_dump(mode="json"),
+                total_ms=float(trace.stage_timings_ms.get("total_ms", 0.0)),
+                created_at=datetime.now(UTC),
+            )
         )
-    )
-    await db.commit()
+        await db.commit()
 
     retrieve_requests_total.labels(mode=payload.mode, status="ok").inc()
     for stage_key, ms_val in trace.stage_timings_ms.items():
