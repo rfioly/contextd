@@ -35,4 +35,6 @@ Date: 2026-12-08
 
 ## 5. GitHub Actions CI (`rfioly/contextd`)
 
-- Pending push & CI run verification.
+- Run URL: https://github.com/rfioly/contextd/actions/runs/47951002915 (`completed` / `success`)
+  - `python` job: `success` (45s)
+  - `web` job: `success` (27s)
