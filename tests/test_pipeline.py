@@ -85,3 +85,53 @@ def test_cli_ingest_and_query(tmp_path: Path) -> None:
     assert rc1 == 0
     assert rc2 == 0
     assert len(TraceWriter(trace_path).read_all()) == 1
+
+
+async def test_pipeline_contextual_rerank_and_unique_traces() -> None:
+    from contextd.core.types import format_chunk_for_retrieval
+
+    class _CapturingReranker:
+        name = "capturing"
+
+        def __init__(self) -> None:
+            self.seen_docs: list[str] = []
+
+        async def rerank(
+            self, query: str, docs: list[str], *, top_n: int
+        ) -> list[tuple[int, float]]:
+            self.seen_docs = list(docs)
+            return [(i, float(len(docs) - i)) for i in range(min(top_n, len(docs)))]
+
+    store = SQLiteStore(":memory:")
+    emb = DeterministicFakeEmbedder()
+    rr = _CapturingReranker()
+    chunker = MarkdownChunker()
+    try:
+        for idx in range(12):
+            doc = DocumentInput(
+                tenant_id="t1",
+                source_path=f"guides/doc_{idx}.md",
+                content=f"# Section {idx}\n\nFastAPI guide item {idx} details.",
+            )
+            chunks = chunker.chunk(doc)
+            vecs = await emb.embed([format_chunk_for_retrieval(c) for c in chunks])
+            await store.upsert_document(doc, chunks, vecs)
+
+        pipeline = RetrievalPipeline(store, emb, rr)
+        from contextd.core.trace import new_trace_id
+
+        pack1, tr1 = await pipeline.retrieve(
+            "t1", "FastAPI guide", top_k=5, max_tokens=2000, trace_id=new_trace_id()
+        )
+        _, tr2 = await pipeline.retrieve(
+            "t1", "FastAPI guide", top_k=5, max_tokens=2000, trace_id=new_trace_id()
+        )
+        assert tr1.trace_id != tr2.trace_id
+        assert len(tr1.reranked_candidates) == 10
+        assert len(pack1.packed_chunks) <= 5
+        assert rr.seen_docs and "Section " in rr.seen_docs[0]
+        assert "Source:" not in rr.seen_docs[0]
+        assert tr1.packed_chunks[0].stage_scores.get("rrf_prior") is not None
+        assert tr1.packed_chunks[0].stage_scores.get("rerank") is not None
+    finally:
+        await store.close()

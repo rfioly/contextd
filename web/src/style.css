@@ -242,6 +242,8 @@ pre,
   padding: 10px;
   white-space: pre-wrap;
   word-break: break-word;
+  max-height: 280px;
+  overflow: auto;
   font-size: 12px;
   margin: 6px 0 0;
 }

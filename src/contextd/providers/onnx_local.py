@@ -1,4 +1,10 @@
-"""Optional local ONNX runtime drivers (requires `pip install contextd[local]`)."""
+"""Reserved Provider protocol adapter placeholder for local ONNX runtime.
+
+Active retrieval backends in contextd are `bailian` (API) and `fake` (deterministic test stub).
+This module validates optional `[local]` dependencies (`pip install contextd[local]`) and model
+directories, and raises `OptionalDependencyError` if inference is requested without a custom
+runtime wiring.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +15,7 @@ from typing import ClassVar
 
 
 class OptionalDependencyError(RuntimeError):
-    """Raised when optional `[local]` dependencies or model files are unavailable."""
+    """Raised when optional `[local]` dependencies or reserved ONNX runtime are unavailable."""
 
 
 def _require_onnx() -> tuple[object, object]:
@@ -24,7 +30,7 @@ def _require_onnx() -> tuple[object, object]:
 
 
 class OnnxLocalEmbedder:
-    """Placeholder wrapper validating local ONNX model directory and optional runtime."""
+    """Reserved Embedder adapter placeholder; active backends are `bailian` and `fake`."""
 
     name: ClassVar[str] = "onnx_local"
     dimension: ClassVar[int] = 1024
@@ -38,12 +44,13 @@ class OnnxLocalEmbedder:
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         raise OptionalDependencyError(
-            f"ONNX inference pipeline not configured for {self._model_dir}"
+            f"ONNX embedding inference is a reserved placeholder ({self._model_dir}); "
+            "use provider='bailian' or provider='fake'"
         )
 
 
 class OnnxLocalReranker:
-    """Placeholder wrapper validating local ONNX rerank model directory."""
+    """Reserved Reranker adapter placeholder; active backends are `bailian` and `fake`."""
 
     name: ClassVar[str] = "onnx_local"
 
@@ -61,4 +68,7 @@ class OnnxLocalReranker:
         *,
         top_n: int,
     ) -> list[tuple[int, float]]:
-        raise OptionalDependencyError(f"ONNX rerank inference not configured for {self._model_dir}")
+        raise OptionalDependencyError(
+            f"ONNX rerank inference is a reserved placeholder ({self._model_dir}); "
+            "use provider='bailian' or provider='fake'"
+        )

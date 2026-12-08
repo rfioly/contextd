@@ -170,6 +170,48 @@ async def _run_budget_sweep(
     return results
 
 
+def _build_synthetic_docs(target_chunks: int) -> list[tuple[str, str]]:
+    """Build synthetic multi-section Markdown docs yielding ~target_chunks chunks."""
+    chunks_per_doc = 25
+    doc_count = max(1, (target_chunks + chunks_per_doc - 1) // chunks_per_doc)
+    docs: list[tuple[str, str]] = []
+    for d in range(doc_count):
+        sections = [
+            f"## Topic {d}-{s}\n\n"
+            f"FastAPI dependency injection CORSMiddleware pgvector GIN search {d}-{s}. "
+            + ("Synthetic benchmark payload sentence for throughput testing. " * 6)
+            for s in range(chunks_per_doc)
+        ]
+        docs.append((f"_scale_synthetic/doc_{d:04d}.md", "\n\n".join(sections)))
+    return docs
+
+
+async def _cleanup_synthetic_docs(
+    client: httpx.AsyncClient,
+    headers: dict[str, str],
+    prefixes: set[str],
+) -> int:
+    deleted = 0
+    cursor: str | None = None
+    while True:
+        params: dict[str, str | int] = {"limit": 100}
+        if cursor:
+            params["cursor"] = cursor
+        resp = await client.get("/v1/documents", headers=headers, params=params)
+        if resp.status_code >= 400:
+            break
+        body = resp.json()
+        for item in body.get("items", []):
+            if item.get("source_path") in prefixes:
+                dr = await client.delete(f"/v1/documents/{item['doc_id']}", headers=headers)
+                if dr.status_code < 400:
+                    deleted += 1
+        cursor = body.get("next_cursor")
+        if not cursor:
+            break
+    return deleted
+
+
 async def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     docs, test_samples = _load_bench()
     queries = [s.query for s in test_samples] or ["FastAPI dependency injection"]
@@ -181,6 +223,31 @@ async def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
         timeout=httpx.Timeout(args.budget),
         limits=limits,
     ) as client:
+        if args.scale_chunks > 0:
+            syn_docs = _build_synthetic_docs(args.scale_chunks)
+            syn_paths = {rel for rel, _ in syn_docs}
+            try:
+                ingest_res = await _ingest_docs(client, headers, syn_docs)
+                scale_runs = [
+                    await _run_concurrent_retrieve(
+                        client,
+                        headers,
+                        queries,
+                        total_requests=200,
+                        concurrency=conc,
+                    )
+                    for conc in (10, 50)
+                ]
+            finally:
+                cleaned = await _cleanup_synthetic_docs(client, headers, syn_paths)
+            return {
+                "mode": "scale",
+                "target_chunks": args.scale_chunks,
+                "ingest": ingest_res,
+                "cleaned_docs": cleaned,
+                "concurrency_sweep": scale_runs,
+            }
+
         ingest_res = await _ingest_docs(client, headers, docs)
         if args.mode == "bailian":
             cloud_res = await _run_concurrent_retrieve(
@@ -219,7 +286,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=["fake", "bailian"], default="fake")
     parser.add_argument("--budget", type=float, default=60.0)
     parser.add_argument("--out", default="")
+    parser.add_argument("--scale-chunks", type=int, default=0)
+    parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
+    if args.dry_run:
+        docs, test_samples = _load_bench()
+        if args.mode == "bailian":
+            est_retrieve = 20
+        else:
+            est_retrieve = 200 * 3 + len(test_samples) * 4
+        estimate = {
+            "dry_run": True,
+            "mode": args.mode,
+            "ingest_docs": len(docs),
+            "test_samples": len(test_samples),
+            "estimated_http_requests": len(docs) + est_retrieve,
+        }
+        print(json.dumps(estimate, ensure_ascii=False, indent=2))
+        return 0
     summary = asyncio.run(run_benchmark(args))
     if args.out:
         out_p = Path(args.out)

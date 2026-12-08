@@ -278,3 +278,52 @@ async def test_diagnostics_api_run_and_tenant_isolation() -> None:
             async with get_sessionmaker()() as db:
                 async with db.begin():
                     await db.execute(delete(TenantRow).where(TenantRow.id.in_([tid_a, tid_b])))
+
+
+async def test_diagnostic_analyzer_emits_distinct_trace_ids() -> None:
+    from contextd.chunkers.markdown import MarkdownChunker
+    from contextd.core.types import DocumentInput, format_chunk_for_retrieval
+    from contextd.diagnostics.analyzer import DiagnosticAnalyzer
+    from contextd.diagnostics.models import EvalSample, GroundTruthSpan
+    from contextd.providers.fake import DeterministicFakeEmbedder, LexicalFakeReranker
+    from contextd.retrieval.pipeline import RetrievalPipeline
+    from contextd.stores.sqlite_store import SQLiteStore
+
+    store = SQLiteStore(":memory:")
+    emb = DeterministicFakeEmbedder()
+    rr = LexicalFakeReranker()
+    try:
+        doc = DocumentInput(
+            tenant_id="t1",
+            source_path="cors.md",
+            content="# CORS\n\nConfigure CORSMiddleware with allow_origins.",
+        )
+        chunks = MarkdownChunker().chunk(doc)
+        vecs = await emb.embed([format_chunk_for_retrieval(c) for c in chunks])
+        await store.upsert_document(doc, chunks, vecs)
+
+        samples = [
+            EvalSample(
+                sample_id="s1",
+                query="CORSMiddleware",
+                split="dev",
+                expected_spans=[
+                    GroundTruthSpan(file_path="cors.md", verbatim_quote="CORSMiddleware")
+                ],
+            ),
+            EvalSample(
+                sample_id="s2",
+                query="allow_origins",
+                split="dev",
+                expected_spans=[
+                    GroundTruthSpan(file_path="cors.md", verbatim_quote="allow_origins")
+                ],
+            ),
+        ]
+        rep, traces = await DiagnosticAnalyzer().evaluate(
+            RetrievalPipeline(store, emb, rr), store, "t1", samples, split="dev"
+        )
+        assert len({t.trace_id for t in traces}) == 2
+        assert len({s.trace_id for s in rep.samples}) == 2
+    finally:
+        await store.close()

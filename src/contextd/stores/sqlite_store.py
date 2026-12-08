@@ -15,7 +15,13 @@ from typing import Any, ClassVar
 import aiosqlite
 
 from ..core.tokenizer import tokenize_text
-from ..core.types import Chunk, DocumentInput, RetrievalTrace, ScoredChunk
+from ..core.types import (
+    Chunk,
+    DocumentInput,
+    RetrievalTrace,
+    ScoredChunk,
+    format_chunk_for_retrieval,
+)
 
 
 def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
@@ -153,7 +159,7 @@ class SQLiteStore:
             for idx, chunk in enumerate(chunks):
                 if chunk.tenant_id != doc.tenant_id:
                     raise ValueError("chunk tenant_id mismatch")
-                tokens = tokenize_text(chunk.content)
+                tokens = tokenize_text(format_chunk_for_retrieval(chunk))
                 emb_json = json.dumps(list(embeddings[idx])) if embeddings is not None else None
                 await conn.execute(
                     """

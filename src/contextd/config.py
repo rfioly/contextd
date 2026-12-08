@@ -48,6 +48,10 @@ class Settings(BaseSettings):
         min_length=1,
     )
     bailian_rerank_model: str = Field(default="qwen3-rerank", min_length=1)
+    strict_free_tier: bool = Field(
+        default=False,
+        description="Reject Bailian models outside verified free-tier whitelist",
+    )
     provider_request_budget: float = Field(default=30.0, gt=0)
     provider_max_retries: int = Field(default=2, ge=0, le=5)
     onnx_embed_model_dir: str = Field(default="")

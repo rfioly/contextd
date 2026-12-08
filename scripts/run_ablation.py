@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from time import perf_counter
@@ -12,6 +13,7 @@ from typing import ClassVar, Literal, cast
 
 from contextd.chunkers.markdown import MarkdownChunker
 from contextd.config import Settings
+from contextd.core.tokenizer import estimate_tokens
 from contextd.core.types import (
     Chunk,
     DocumentInput,
@@ -19,6 +21,7 @@ from contextd.core.types import (
     RetrievalTrace,
     ScoredChunk,
     TokenStats,
+    format_chunk_for_retrieval,
 )
 from contextd.diagnostics.analyzer import DiagnosticAnalyzer, build_report
 from contextd.diagnostics.models import DiagnosticReport, EvalSample
@@ -47,6 +50,11 @@ class _CachedEmbedder:
             for t, v in zip(missing, vecs, strict=True):
                 self._cache[t] = v
         return [self._cache[t] for t in texts]
+
+
+def _write_failures(path: Path, failures: list[dict[str, object]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(failures, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _load_manifest_and_samples(
@@ -99,7 +107,7 @@ def _repack_traces(
                 rank=s.rank,
                 stage_scores={source_kind: s.score},
             )
-            for s in snaps
+            for s in snaps[:top_k]
             if s.chunk_id in chunk_map
         ]
 
@@ -160,7 +168,7 @@ async def _run(args: argparse.Namespace) -> dict[str, object]:
     raw_embedder, reranker = build_providers(settings)
     embedder = _CachedEmbedder(raw_embedder)
 
-    db_path = Path(args.db or f"/tmp/contextd_ablation_{provider_name}.db")
+    db_path = Path(args.db or f"artifacts/_ablation_{provider_name}.db")
     store = SQLiteStore(db_path)
     chunker = MarkdownChunker()
     try:
@@ -170,7 +178,7 @@ async def _run(args: argparse.Namespace) -> dict[str, object]:
                 continue
             doc = DocumentInput(tenant_id="bench", source_path=rel, content=content)
             chunks = chunker.chunk(doc, max_tokens=400, overlap_tokens=40)
-            embeddings = await embedder.embed([c.content for c in chunks])
+            embeddings = await embedder.embed([format_chunk_for_retrieval(c) for c in chunks])
             await store.upsert_document(doc, chunks, embeddings)
 
         pipeline = RetrievalPipeline(store, embedder, reranker, rrf_k=settings.rrf_k)
@@ -185,6 +193,7 @@ async def _run(args: argparse.Namespace) -> dict[str, object]:
 
         reports: dict[str, DiagnosticReport] = {}
         rerank_base_traces: list[RetrievalTrace] = []
+        rerank_base_rep: DiagnosticReport | None = None
         for label, mode, max_tok in base_configs:
             rep, traces = await analyzer.evaluate(
                 pipeline,
@@ -201,6 +210,7 @@ async def _run(args: argparse.Namespace) -> dict[str, object]:
             reports[label] = rep
             if label == "hybrid_rerank@1500":
                 rerank_base_traces.extend(traces)
+                rerank_base_rep = rep
 
         all_chunks = await store.list_chunks("bench")
         for max_tok in (500, 1000, 2000):
@@ -220,6 +230,64 @@ async def _run(args: argparse.Namespace) -> dict[str, object]:
         writer = TraceWriter(args.trace_out)
         for tr in rerank_base_traces:
             writer.append(tr)
+
+    if args.dump_failures and rerank_base_rep is not None:
+        trace_by_id = {tr.trace_id: tr for tr in rerank_base_traces}
+        sample_by_id = {s.sample_id: s for s in samples}
+        failures: list[dict[str, object]] = []
+        for diag in rerank_base_rep.samples:
+            if diag.stage == "ok":
+                continue
+            tr = trace_by_id.get(diag.trace_id)
+            smp = sample_by_id.get(diag.sample_id)
+            failures.append(
+                {
+                    "sample_id": diag.sample_id,
+                    "query": diag.query,
+                    "stage": diag.stage,
+                    "detail": diag.detail,
+                    "bm25_hit": diag.bm25_hit,
+                    "dense_hit": diag.dense_hit,
+                    "rrf_hit": diag.rrf_hit,
+                    "rerank_hit": diag.rerank_hit,
+                    "packed_hit": diag.packed_hit,
+                    "first_hit_rank": diag.first_hit_rank,
+                    "expected_spans": [
+                        {
+                            "file_path": sp.file_path,
+                            "quote_preview": sp.verbatim_quote[:160],
+                        }
+                        for sp in (smp.expected_spans if smp else [])
+                    ],
+                    "fused_top10": [
+                        {
+                            "rank": c.rank,
+                            "source_path": c.source_path,
+                            "score": c.score,
+                            "chunk_id": c.chunk_id,
+                        }
+                        for c in (tr.fused_candidates[:10] if tr else [])
+                    ],
+                    "reranked_top5": [
+                        {
+                            "rank": c.rank,
+                            "source_path": c.source_path,
+                            "score": c.score,
+                            "chunk_id": c.chunk_id,
+                        }
+                        for c in (tr.reranked_candidates[:5] if tr else [])
+                    ],
+                }
+            )
+        await asyncio.to_thread(_write_failures, Path(args.dump_failures), failures)
+
+    embed_tokens = int(getattr(raw_embedder, "total_usage_tokens", 0))
+    rerank_tokens = int(getattr(reranker, "total_usage_tokens", 0))
+    print(
+        f"[ablation] split={split} provider={provider_name} "
+        f"embed_tokens={embed_tokens} rerank_tokens={rerank_tokens}",
+        file=sys.stderr,
+    )
 
     summary = {
         label: {
@@ -247,7 +315,41 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", default="")
     parser.add_argument("--out", default="artifacts/ablation.json")
     parser.add_argument("--trace-out", default="")
+    parser.add_argument("--dump-failures", default="")
+    parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
+    if args.dry_run:
+        split = cast(Literal["dev", "test", "all"], args.split)
+        _, docs, samples = _load_manifest_and_samples(split)
+        chunker = MarkdownChunker()
+        chunk_tokens = 0
+        chunk_count = 0
+        for rel, content in docs:
+            chunks = chunker.chunk(
+                DocumentInput(tenant_id="bench", source_path=rel, content=content),
+                max_tokens=400,
+                overlap_tokens=40,
+            )
+            chunk_count += len(chunks)
+            chunk_tokens += sum(estimate_tokens(c.content) for c in chunks)
+        query_tokens = sum(estimate_tokens(s.query) for s in samples)
+        settings = Settings(provider=cast(Literal["fake", "bailian", "onnx_local"], args.provider))
+        estimate = {
+            "dry_run": True,
+            "split": split,
+            "provider": args.provider,
+            "strict_free_tier": settings.strict_free_tier,
+            "embed_model": settings.bailian_embed_model,
+            "rerank_model": settings.bailian_rerank_model,
+            "docs": len(docs),
+            "chunks": chunk_count,
+            "estimated_doc_embed_tokens": chunk_tokens,
+            "samples": len(samples),
+            "estimated_query_embed_tokens_cached": query_tokens,
+            "estimated_rerank_calls": len(samples),
+        }
+        print(json.dumps(estimate, ensure_ascii=False, indent=2))
+        return 0
     summary = asyncio.run(_run(args))
     if args.out:
         out_path = Path(args.out)

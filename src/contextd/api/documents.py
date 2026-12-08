@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from sqlalchemy import and_, or_, select
 
 from ..chunkers.markdown import MarkdownChunker
-from ..core.types import DocumentInput
+from ..core.types import DocumentInput, format_chunk_for_retrieval
 from ..deps import CurrentTenant, Db
 from ..models import ChunkRow, DocumentRow
 from ..protocols.provider import Embedder
@@ -47,7 +47,9 @@ async def create_document(
     chunks = chunker.chunk(
         doc, max_tokens=payload.max_tokens, overlap_tokens=payload.overlap_tokens
     )
-    embeddings = await embedder.embed([c.content for c in chunks]) if chunks else []
+    embeddings = (
+        await embedder.embed([format_chunk_for_retrieval(c) for c in chunks]) if chunks else []
+    )
     doc_id, skipped = await store.upsert_document(doc, chunks, embeddings)
 
     if skipped:

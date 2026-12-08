@@ -1,5 +1,7 @@
 # Architecture Decisions (`contextd`)
 
+**简体中文** | [English](DECISIONS.en.md)
+
 ## ADR-001: 端口与配置隔离（不与 `agentd` 冲突）
 - **决策**：PostgreSQL `pgvector` 使用宿主端口 `5433:5432`，FastAPI 使用 `8010`，后续 Vue 控制台使用 `5174`；环境变量统一使用 `CONTEXTD_` 前缀。
 - **原因**：本机 WSL 同时运行 `agentd`（占用 `5432`/`8000`/`5173`），避免联调时端口抢占与 `.env` 串台。
@@ -72,3 +74,26 @@
   2. `retrieve_context`（`api/retrieve.py`）与 `run_diagnostics`（`api/diagnostics.py`）移除长生命周期 `db: Db` 注入，仅在流水线结束后开启短会话落库 `RetrievalTraceRow` / `DiagnosticReportRow`；
   3. `db.py` 连接池调整为 `pool_size=15, max_overflow=30`（上限 45，低于 PostgreSQL 默认 `max_connections=100`）。
 - **验证效果**：修复后复测 `fake` 压测，`10 / 20 / 50` 并发全部 **0.0% 错误率**（`19.17 / 18.58 / 17.45 QPS`），且平均延迟与 Little 定律 `L / QPS` 严格吻合（`516.48 vs 521.74ms`、`1054.83 vs 1076.45ms`、`2778.54 vs 2864.99ms`），证实无连接池锁死，延迟增长仅来自单进程 uvicorn 事件循环排队。
+
+## ADR-013: 诊断驱动的检索闭环——去噪上下文、并行召回与 RRF-CE 融合重排（2026-12-08）
+- **问题发现**：用免费模型（`text-embedding-v4` + `qwen3-rerank`）跑 Stage 4 诊断基线时，`dev` 集检出两处根因：① `DiagnosticAnalyzer.evaluate` 未显式传入 `trace_id=new_trace_id()`，导致同一批次样本复用同一个 ContextVar `trace_id`；② `pipeline.py` 对 `reranker.rerank(..., top_n=top_k)` 过早截断为 5 条且重排输入缺失标题上下文，导致 `test` 集 `hybrid_rerank@1500` 的 `Recall@10`（`0.6286`）反而低于未重排 `hybrid`（`0.7429`）和 `dense_only`（`0.7714`）。
+- **决策**：
+  1. 新增纯函数 `format_chunk_for_retrieval(chunk)`（不修改 `chunk.content`，严守 `doc[start:end] == chunk.content`），仅拼接干净的 `heading_path`（或无标题时拼接去连字符的文件 stem），避免 `Source:`/`docs/en/docs/...` 模板词污染 BM25 IDF。
+  2. `RetrievalPipeline.retrieve` 在 `hybrid`/`hybrid_rerank` 下通过 `asyncio.gather` 并行执行稀疏与稠密召回，并保留精确分项耗时。
+  3. 重排候选池收敛为 `max(top_k * 3, 15)`，全量评分后采用 RRF-CE 校准融合：`0.4 * (1 / (1 + (rrf_rank - 1) / 5)) + 0.6 * rerank_score`，保留 Top-10 写入 `trace.reranked_candidates`，仍按 `top_k` 传给 `ContextPacker`。
+- **盲测实测效果（35 条 `test` 集，`text-embedding-v4` + `qwen3-rerank`）**：
+  - `Recall@10`：`0.6286` → **`0.8571`**（+22.85 个百分点）
+  - `MRR`：`0.2829` → **`0.3353`**（+0.0524）
+  - `NDCG@10`：`0.3680` → **`0.4583`**（+0.0903）
+  - `PackHitRate@1000`：`0.6000` → **`0.6286`**
+
+## ADR-014: PostgreSQL 原生 `tsvector` + `GIN` 稀疏召回下推（2026-12-08）
+- **问题发现**：原 `PostgresVectorStore.search_sparse` 每次请求执行 `select(ChunkRow).where(tenant_id=...)` 将全租户分块（含 1024 维向量）拉进 Python 内存并现场重建 `BM25Index`，导致 204 分块下 `fake` 50 并发仅 `17.45 QPS`（`P50 2750ms`），无法随语料规模线性扩展。
+- **决策**：新增 Alembic 迁移 `0003`，为 `chunks` 表增加 `search_tsv`（`TSVECTOR`）与 `ix_chunks_search_tsv_gin`（`GIN` 索引）；写入时由 `to_tsvector('simple', search_tokens)` 填充；查询时通过 `_build_tsquery`（过滤英文常见停用词与特殊符号，最多 64 词项 OR 查询）在 SQL 层直接执行 `WHERE tenant_id = :tid AND search_tsv @@ to_tsquery(...)` + `ts_rank_cd` 排序，并在所有检索查询上加 `defer(ChunkRow.embedding)` 避免冗余反序列化 1024 维向量。`SQLiteStore` 继续保留 Python BM25 作为零依赖本地适配器。
+- **验证效果**：同机 204 分块吞吐从 `19.17 / 18.58 / 17.45 QPS` 跃升至 **`112.91 / 105.63 / 94.70 QPS`**（5.4×–5.9×，P50 降 82%–84%）；5,000 分块合成语料下 10/50 并发稳定在 **`75.00 / 72.02 QPS`**（`0.0%` 错误率）。
+
+## ADR-015: 免费模型成本护栏、Route B ONNX 边界与预编译容器镜像（2026-12-08）
+- **决策**：
+  1. **成本护栏**：新增 `CONTEXTD_STRICT_FREE_TIER` 配置开关（拦截百炼免费白名单之外的 Embed/Rerank 模型），并在 `scripts/run_ablation.py` 与 `scripts/load_test.py` 增加 `--dry-run` 预估调用次数与 token 消耗。
+  2. **Route B ONNX 边界**：明确 `src/contextd/providers/onnx_local.py` 为预留 `Provider` 协议占位适配器（校验可选依赖与模型目录，调用推理时显式抛 `OptionalDependencyError`），避免与当前主力后端（`bailian` 与 `fake`）混淆。
+  3. **容器镜像**：`docker-compose.yml` 默认直接拉取预编译官方镜像 `pgvector/pgvector:pg16` 加速冷启动；将基于 `Dockerfile.pgvector` 的源码构建配置拆至可选覆盖文件 `docker-compose.build.yml`。

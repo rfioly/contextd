@@ -1,9 +1,6 @@
 services:
   contextd-pgvector:
-    build:
-      context: .
-      dockerfile: Dockerfile.pgvector
-    image: contextd-pgvector:pg16
+    image: pgvector/pgvector:pg16
     container_name: contextd-postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-contextd}

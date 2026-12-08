@@ -11,7 +11,7 @@ from typing import Literal, cast
 
 from .chunkers.markdown import MarkdownChunker
 from .config import Settings
-from .core.types import DocumentInput, RetrievalMode
+from .core.types import DocumentInput, RetrievalMode, format_chunk_for_retrieval
 from .mcp.server import ContextdMcpServer, HttpMcpBackend, McpBackend, SQLiteMcpBackend, serve_stdio
 from .providers.factory import build_providers
 from .retrieval.pipeline import RetrievalPipeline
@@ -46,7 +46,7 @@ async def _cmd_ingest(args: argparse.Namespace) -> dict[str, object]:
             chunks = chunker.chunk(doc)
             if not chunks:
                 continue
-            embeddings = await embedder.embed([c.content for c in chunks])
+            embeddings = await embedder.embed([format_chunk_for_retrieval(c) for c in chunks])
             _, was_skipped = await store.upsert_document(doc, chunks, embeddings)
             if was_skipped:
                 skipped += 1

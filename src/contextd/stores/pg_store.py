@@ -3,18 +3,72 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import ClassVar
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import defer
 
 from ..core.tokenizer import tokenize_text
-from ..core.types import Chunk, DocumentInput, ScoredChunk
+from ..core.types import Chunk, DocumentInput, ScoredChunk, format_chunk_for_retrieval
 from ..models import ChunkRow, DocumentRow
-from ..retrieval.bm25 import BM25Index
+
+_TSQUERY_TERM_RE = re.compile(r"[^A-Za-z0-9_\u4e00-\u9fff]")
+_EN_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "can",
+        "do",
+        "does",
+        "for",
+        "from",
+        "how",
+        "i",
+        "in",
+        "is",
+        "it",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "what",
+        "when",
+        "where",
+        "which",
+        "with",
+        "you",
+    }
+)
+
+
+def _build_tsquery(query: str) -> str | None:
+    """Build a safe OR tsquery string from bilingual query tokens."""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in tokenize_text(query):
+        term = _TSQUERY_TERM_RE.sub("", raw)
+        if term and term not in seen:
+            seen.add(term)
+            cleaned.append(term)
+    if not cleaned:
+        return None
+    filtered = [t for t in cleaned if t not in _EN_STOPWORDS]
+    selected = (filtered or cleaned)[:64]
+    return " | ".join(selected)
 
 
 def _parse_uuid(value: str) -> uuid.UUID | None:
@@ -105,7 +159,7 @@ class PostgresVectorStore:
                 for idx, chunk in enumerate(chunks):
                     if chunk.tenant_id != doc.tenant_id:
                         raise ValueError("chunk tenant_id mismatch")
-                    tokens_str = " ".join(tokenize_text(chunk.content))
+                    tokens_str = " ".join(tokenize_text(format_chunk_for_retrieval(chunk)))
                     emb_list = [float(v) for v in embeddings[idx]] if embeddings else None
                     db.add(
                         ChunkRow(
@@ -118,6 +172,7 @@ class PostgresVectorStore:
                             heading_path=list(chunk.heading_path),
                             content=chunk.content,
                             search_tokens=tokens_str,
+                            search_tsv=func.to_tsvector("simple", tokens_str),
                             embedding=emb_list,
                             start_char=chunk.start_char,
                             end_char=chunk.end_char,
@@ -150,7 +205,11 @@ class PostgresVectorStore:
         tenant_uuid = _parse_uuid(tenant_id)
         if tenant_uuid is None:
             return []
-        stmt = select(ChunkRow).where(ChunkRow.tenant_id == tenant_uuid)
+        stmt = (
+            select(ChunkRow)
+            .options(defer(ChunkRow.embedding))
+            .where(ChunkRow.tenant_id == tenant_uuid)
+        )
         if doc_id is not None:
             doc_uuid = _parse_uuid(doc_id)
             if doc_uuid is None:
@@ -173,28 +232,35 @@ class PostgresVectorStore:
         tenant_uuid = _parse_uuid(tenant_id)
         if tenant_uuid is None:
             return []
-
-        async with self._sessionmaker() as db:
-            rows = (
-                await db.scalars(select(ChunkRow).where(ChunkRow.tenant_id == tenant_uuid))
-            ).all()
-        if not rows:
+        tsq_str = _build_tsquery(query)
+        if tsq_str is None:
             return []
 
-        by_cid: dict[str, ChunkRow] = {r.chunk_id: r for r in rows}
-        docs_tokens = [r.search_tokens.split() if r.search_tokens else [] for r in rows]
-        doc_ids = [r.chunk_id for r in rows]
-        hits = BM25Index(docs_tokens, doc_ids).search(query, top_k=top_k)
+        tsq_expr = func.to_tsquery("simple", tsq_str)
+        rank_expr = func.ts_rank_cd(ChunkRow.search_tsv, tsq_expr, 1)
+        stmt = (
+            select(ChunkRow, rank_expr.label("rank_score"))
+            .options(defer(ChunkRow.embedding))
+            .where(
+                ChunkRow.tenant_id == tenant_uuid,
+                ChunkRow.search_tsv.is_not(None),
+                ChunkRow.search_tsv.op("@@")(tsq_expr),
+            )
+            .order_by(rank_expr.desc(), ChunkRow.chunk_id.asc())
+            .limit(top_k)
+        )
+        async with self._sessionmaker() as db:
+            rows = (await db.execute(stmt)).all()
 
         return [
             ScoredChunk(
-                chunk=_row_to_chunk(by_cid[cid]),
-                score=score,
+                chunk=_row_to_chunk(row),
+                score=float(rank_score or 0.0),
                 source="sparse",
                 rank=idx,
-                stage_scores={"sparse": score},
+                stage_scores={"sparse": float(rank_score or 0.0)},
             )
-            for idx, (cid, score) in enumerate(hits, start=1)
+            for idx, (row, rank_score) in enumerate(rows, start=1)
         ]
 
     async def search_dense(
@@ -214,6 +280,7 @@ class PostgresVectorStore:
         dist_expr = ChunkRow.embedding.cosine_distance(q_vec)
         stmt = (
             select(ChunkRow, dist_expr.label("distance"))
+            .options(defer(ChunkRow.embedding))
             .where(ChunkRow.tenant_id == tenant_uuid, ChunkRow.embedding.is_not(None))
             .order_by(dist_expr.asc(), ChunkRow.chunk_id.asc())
             .limit(top_k)

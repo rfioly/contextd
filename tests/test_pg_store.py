@@ -90,3 +90,37 @@ async def test_pg_store_isolation_idempotency_and_search() -> None:
         await _cleanup_tenant(tid_a)
         await _cleanup_tenant(tid_b)
         await dispose_all()
+
+
+async def test_pg_store_gin_sparse_cjk_and_special_chars() -> None:
+    init_engine(Settings())
+    tid_a = await _create_temp_tenant("pg_gin_a")
+    tid_b = await _create_temp_tenant("pg_gin_b")
+    store = PostgresVectorStore(get_sessionmaker())
+    chunker = MarkdownChunker()
+    emb = DeterministicFakeEmbedder(dim=1024)
+
+    try:
+        doc_a = DocumentInput(
+            tenant_id=str(tid_a),
+            source_path="zh_guide.md",
+            content="# 租户隔离\n\n支持中文检索与 foo_bar 标识符匹配。\n",
+        )
+        doc_b = DocumentInput(
+            tenant_id=str(tid_b),
+            source_path="secret.md",
+            content="# Secret\n\n租户隔离不应泄露给其他租户。\n",
+        )
+        ca = chunker.chunk(doc_a)
+        cb = chunker.chunk(doc_b)
+        await store.upsert_document(doc_a, ca, await emb.embed([c.content for c in ca]))
+        await store.upsert_document(doc_b, cb, await emb.embed([c.content for c in cb]))
+
+        hits = await store.search_sparse(str(tid_a), "中文检索 foo:bar & (baz) | !?", top_k=5)
+        assert hits
+        assert all(h.chunk.tenant_id == str(tid_a) for h in hits)
+        assert await store.search_sparse(str(tid_a), "!!! &&& |||", top_k=5) == []
+    finally:
+        await _cleanup_tenant(tid_a)
+        await _cleanup_tenant(tid_b)
+        await dispose_all()

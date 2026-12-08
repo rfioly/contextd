@@ -10,6 +10,19 @@ import httpx
 
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 _EMBED_BATCH_LIMIT = 10
+FREE_TIER_EMBED_MODELS: frozenset[str] = frozenset(
+    {
+        "text-embedding-v4",
+        "qwen3.7-text-embedding",
+        "qwen3.7-text-embedding-flash",
+    }
+)
+FREE_TIER_RERANK_MODELS: frozenset[str] = frozenset(
+    {
+        "qwen3-rerank",
+        "qwen3.7-text-rerank",
+    }
+)
 
 
 class BailianAPIError(RuntimeError):
@@ -32,10 +45,16 @@ class BailianEmbedder:
         budget: float = 30.0,
         max_retries: int = 2,
         backoff_base: float = 0.5,
+        strict_free_tier: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         if not api_key.strip():
             raise ValueError("Bailian API key is required")
+        if strict_free_tier and model not in FREE_TIER_EMBED_MODELS:
+            raise ValueError(
+                f"Model {model!r} is not in verified Bailian free-tier whitelist: "
+                f"{sorted(FREE_TIER_EMBED_MODELS)}"
+            )
         self._api_key = api_key
         self._base_url = base_url.rstrip("/")
         self._model = model
@@ -120,10 +139,16 @@ class BailianReranker:
         budget: float = 30.0,
         max_retries: int = 2,
         backoff_base: float = 0.5,
+        strict_free_tier: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         if not api_key.strip():
             raise ValueError("Bailian API key is required")
+        if strict_free_tier and model not in FREE_TIER_RERANK_MODELS:
+            raise ValueError(
+                f"Model {model!r} is not in verified Bailian free-tier whitelist: "
+                f"{sorted(FREE_TIER_RERANK_MODELS)}"
+            )
         self._api_key = api_key
         self._rerank_url = rerank_url
         self._model = model

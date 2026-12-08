@@ -82,7 +82,13 @@ export class ContextdClient {
       init.body = JSON.stringify(options.body)
     }
 
-    const resp = await this.fetchImpl(this.buildUrl(path, options.query), init)
+    let resp: Response
+    try {
+      resp = await this.fetchImpl(this.buildUrl(path, options.query), init)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '网络请求失败'
+      throw new ApiError(0, `无法连接后端服务，请确认 contextd API 已启动 (${msg})`)
+    }
     if (!resp.ok) {
       let detail = resp.statusText || 'Unknown error'
       try {

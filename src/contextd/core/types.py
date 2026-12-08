@@ -122,3 +122,17 @@ class RetrievalTrace(BaseModel):
     dropped_chunks: list[DroppedChunk] = Field(default_factory=list)
     stage_timings_ms: dict[str, float] = Field(default_factory=dict)
     token_stats: TokenStats = Field(default_factory=TokenStats)
+
+
+def format_chunk_for_retrieval(chunk: Chunk) -> str:
+    """Prepend clean heading path (or file stem) without boilerplate path noise."""
+    if chunk.heading_path:
+        heading = " > ".join(chunk.heading_path)
+        first_line = chunk.content.splitlines()[0].lstrip("#").strip() if chunk.content else ""
+        if len(chunk.heading_path) == 1 and first_line.lower() == chunk.heading_path[0].lower():
+            return chunk.content
+        return f"{heading}\n{chunk.content}"
+    stem = (
+        chunk.source_path.rsplit("/", 1)[-1].rsplit(".", 1)[0].replace("-", " ").replace("_", " ")
+    )
+    return f"{stem}\n{chunk.content}"

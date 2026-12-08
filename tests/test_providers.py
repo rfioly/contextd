@@ -162,3 +162,18 @@ def test_settings_bailian_free_tier_defaults() -> None:
     s = Settings()
     assert s.bailian_embed_model == "text-embedding-v4"
     assert s.bailian_rerank_model == "qwen3-rerank"
+
+
+def test_strict_free_tier_guardrail() -> None:
+    import pytest
+
+    BailianEmbedder(api_key="k", model="text-embedding-v3")
+    BailianReranker(api_key="k", model="gte-rerank-v2")
+
+    BailianEmbedder(api_key="k", model="text-embedding-v4", strict_free_tier=True)
+    BailianReranker(api_key="k", model="qwen3-rerank", strict_free_tier=True)
+
+    with pytest.raises(ValueError, match="free-tier whitelist"):
+        BailianEmbedder(api_key="k", model="text-embedding-v3", strict_free_tier=True)
+    with pytest.raises(ValueError, match="free-tier whitelist"):
+        BailianReranker(api_key="k", model="gte-rerank-v2", strict_free_tier=True)

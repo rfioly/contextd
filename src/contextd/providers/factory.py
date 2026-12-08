@@ -25,6 +25,7 @@ def build_providers(settings: Settings) -> tuple[Embedder, Reranker]:
                 dim=settings.bailian_embed_dim,
                 budget=settings.provider_request_budget,
                 max_retries=settings.provider_max_retries,
+                strict_free_tier=settings.strict_free_tier,
             ),
             BailianReranker(
                 api_key=settings.bailian_api_key,
@@ -32,6 +33,7 @@ def build_providers(settings: Settings) -> tuple[Embedder, Reranker]:
                 model=settings.bailian_rerank_model,
                 budget=settings.provider_request_budget,
                 max_retries=settings.provider_max_retries,
+                strict_free_tier=settings.strict_free_tier,
             ),
         )
     return (

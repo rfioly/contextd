@@ -1,0 +1,6 @@
+services:
+  contextd-pgvector:
+    build:
+      context: .
+      dockerfile: Dockerfile.pgvector
+    image: contextd-pgvector:pg16

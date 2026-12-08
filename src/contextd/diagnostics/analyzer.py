@@ -6,6 +6,7 @@ import math
 from collections.abc import Sequence
 from typing import Literal
 
+from ..core.trace import new_trace_id
 from ..core.types import Chunk, RetrievalMode, RetrievalTrace
 from ..protocols.store import VectorStore
 from ..retrieval.pipeline import RetrievalPipeline
@@ -275,6 +276,7 @@ class DiagnosticAnalyzer:
                 max_tokens=max_tokens,
                 min_score=min_score,
                 dedup_threshold=dedup_threshold,
+                trace_id=new_trace_id(),
             )
             traces.append(trace)
 
